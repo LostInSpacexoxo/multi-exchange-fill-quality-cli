@@ -1,5 +1,5 @@
 import { Decimal } from "decimal.js";
-import { fixtureMarket } from "./audit.js";
+import { fixtureMarket, type Quote } from "./audit.js";
 import {
   exchangeName,
   InputError,
@@ -11,7 +11,7 @@ import {
 } from "./input.js";
 import { caps, place } from "./journal.js";
 import { type Increments, PublicMarket } from "./market.js";
-import { credentials, template } from "./orders.js";
+import { credentials, type OrderTemplate, template } from "./orders.js";
 
 export interface ReentryOptions extends Pair {
   side: Side;
@@ -27,7 +27,20 @@ function round(value: Decimal, unit: string, up = false) {
   const count = value.div(step);
   return (up ? count.ceil() : count.floor()).mul(step);
 }
-export async function reentryPlan(options: ReentryOptions) {
+export interface ReentryPlan {
+  live: boolean;
+  fixture: boolean;
+  symbol: string;
+  side: Side;
+  price: string;
+  size: string;
+  notionalUsd: string;
+  offsetBps: number;
+  quote: Quote;
+  order: OrderTemplate;
+  receipt?: { id: string; status: "open" | "closed" };
+}
+export async function reentryPlan(options: ReentryOptions): Promise<ReentryPlan> {
   const pair = {
     exchange: exchangeName(options.exchange),
     symbol: normalizeSymbol(options.symbol),
