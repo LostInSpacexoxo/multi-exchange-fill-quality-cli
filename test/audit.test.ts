@@ -90,3 +90,35 @@ test("CSV, JSON validation and escaping", async () => {
   const data = await audit([{ ...fill, orderType: '=SUM(1,2)"' }], market);
   assert.match(render(data, "csv"), /"'=SUM\(1,2\)"""/);
 });
+test("fractional USD costs stay exact, incomplete horizons are missing and duplicate requests coalesce", async () => {
+  let books = 0,
+    bars = 0;
+  const f = { ...fill, fillPrice: 0.3, arrivalPrice: 0.2, feeUsd: 0.01, qty: 0.1 };
+  const report = await audit(
+    [f, f],
+    {
+      async quote(pair) {
+        books++;
+        return market.quote(pair);
+      },
+      async candles(...args) {
+        bars++;
+        return market.candles(...args);
+      },
+    },
+    start + 60001,
+  );
+  assert.equal(books, 1);
+  assert.equal(bars, 1);
+  assert.equal(report.fills[0]?.shortfallUsd, 0.02);
+  assert.equal(report.fills[0]?.shortfallBps, 10000);
+  assert.equal(report.fills[0]?.markout1mBps, null);
+  assert.equal(report.venues[0]?.shortfallUsd, 0.04);
+});
+test("CSV formula prefixes are quoted as text while negative numeric columns stay numeric", async () => {
+  for (const prefix of ["+", "-", "@", "  ="]) {
+    const csv = render(await audit([{ ...fill, orderType: `${prefix}cmd` }], market), "csv");
+    assert.ok(csv.includes(`'${prefix}cmd`));
+    assert.ok(csv.includes(",-4,"));
+  }
+});

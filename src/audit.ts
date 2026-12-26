@@ -1,3 +1,4 @@
+import { Decimal } from "decimal.js";
 import { type Fill, type Pair, validateFill } from "./input.js";
 export interface Candle {
   time: number;
@@ -43,36 +44,39 @@ function measure(
   const bar = (i: number) => bars?.find((c) => c.time === start + i * minute);
   const open = bar(0)?.open;
   const arrival = fill.arrivalPrice ?? (open && positive(open) ? open : null);
-  const cost = arrival === null ? null : direction * (fillPrice - arrival);
-  const shortfallUsd = cost === null ? null : cost * qty + feeUsd;
+  const price = new Decimal(fillPrice);
+  const cost = arrival === null ? null : price.minus(arrival).times(direction);
+  const shortfallUsd = cost === null ? null : cost.times(qty).plus(feeUsd);
   const warnings: string[] = [];
   if (!quote) warnings.push("quote unavailable");
   if (!bars) warnings.push("candles unavailable");
   if (!arrival) warnings.push("arrival unavailable");
   function markout(h: number) {
     const close = bar(h - 1)?.close;
-    if (!close || !positive(close) || start + h * minute > now) {
+    if (!close || !positive(close) || Date.parse(fill.timestamp) + h * minute > now) {
       warnings.push(`${h}m unavailable`);
       return { bps: null, usd: null };
     }
-    const move = direction * (close - fillPrice);
-    return { bps: (move / fillPrice) * 10000, usd: move * qty };
+    const move = new Decimal(close).minus(price).times(direction);
+    return { bps: move.times(10000).div(price).toNumber(), usd: move.times(qty).toNumber() };
   }
   const one = markout(1),
     five = markout(5),
     fifteen = markout(15);
   return {
     ...fill,
-    notionalUsd: fillPrice * qty,
+    notionalUsd: price.times(qty).toNumber(),
     arrivalPrice: arrival,
     arrivalSource: fill.arrivalPrice ? "provided" : arrival ? "open" : null,
     bid: quote?.bid ?? null,
     ask: quote?.ask ?? null,
-    mid: quote ? (quote.bid + quote.ask) / 2 : null,
-    slippageBps: cost !== null && arrival ? (cost / arrival) * 10000 : null,
-    shortfallUsd,
+    mid: quote ? new Decimal(quote.bid).plus(quote.ask).div(2).toNumber() : null,
+    slippageBps: cost !== null && arrival ? cost.times(10000).div(arrival).toNumber() : null,
+    shortfallUsd: shortfallUsd?.toNumber() ?? null,
     shortfallBps:
-      shortfallUsd !== null && arrival ? (shortfallUsd / (arrival * qty)) * 10000 : null,
+      shortfallUsd !== null && arrival
+        ? shortfallUsd.times(10000).div(arrival).div(qty).toNumber()
+        : null,
     markout1mBps: one.bps,
     markout1mUsd: one.usd,
     markout5mBps: five.bps,
@@ -85,7 +89,7 @@ function measure(
 }
 export type Measurement = ReturnType<typeof measure>;
 function sum(values: number[]) {
-  return values.reduce((a, b) => a + b, 0);
+  return values.reduce((a, b) => a.plus(b), new Decimal(0)).toNumber();
 }
 function avg(values: number[]) {
   return values.length ? sum(values) / values.length : null;
@@ -97,8 +101,12 @@ function median(values: number[]) {
 function summary(key: string, rows: Measurement[]) {
   const values = (field: keyof Measurement) =>
     rows.map((r) => r[field]).filter((n): n is number => typeof n === "number");
+  const total = (field: keyof Measurement) => {
+    const amounts = values(field);
+    return amounts.length ? sum(amounts) : null;
+  };
   const last = avg(values("markout15mBps"));
-  const dollars = values("shortfallUsd");
+
   return {
     key,
     fillCount: rows.length,
@@ -106,7 +114,11 @@ function summary(key: string, rows: Measurement[]) {
     avgSlippageBps: avg(values("slippageBps")),
     medianSlippageBps: median(values("slippageBps")),
     avgShortfallBps: avg(values("shortfallBps")),
-    shortfallUsd: dollars.length ? sum(dollars) : null,
+    shortfallUsd: total("shortfallUsd"),
+    markout1mUsd: total("markout1mUsd"),
+    markout5mUsd: total("markout5mUsd"),
+    markout15mUsd: total("markout15mUsd"),
+    toxicFillCount: rows.filter((r) => r.toxic).length,
     avgMarkout1mBps: avg(values("markout1mBps")),
     avgMarkout5mBps: avg(values("markout5mBps")),
     avgMarkout15mBps: last,
@@ -155,7 +167,12 @@ export async function audit(
     const q = await market.quote(pair);
     return validQuote(q) ? q : null;
   });
-  const candles = memo((pair, start) => market.candles(pair, start, start + 15 * minute));
+  const candles = memo(async (pair, start) => {
+    const end = Math.min(start + 15 * minute, now);
+    if (start >= end) return [];
+    const bars = await market.candles(pair, start, end);
+    return bars.filter((bar) => bar.time >= start && bar.time < end);
+  });
   const rows = input.map(validateFill);
   const fills: Measurement[] = [];
   // Serialize historical requests on each venue while allowing independent venues to proceed.
