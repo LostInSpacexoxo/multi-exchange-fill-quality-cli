@@ -3,6 +3,7 @@ import { after, test } from "node:test";
 import nock from "nock";
 import { type Exchange, exchanges, PublicMarket } from "../src/index.js";
 
+assert.ok(nock.isActive(), "HTTP mocking must be enabled");
 nock.disableNetConnect();
 after(() => {
   nock.cleanAll();

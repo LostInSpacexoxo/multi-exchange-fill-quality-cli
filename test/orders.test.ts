@@ -9,6 +9,7 @@ import { cancelOwned, type Exchange, exchanges, reentryPlan } from "../src/index
 import { checkCaps } from "../src/journal.js";
 import { credentials, submit, template } from "../src/orders.js";
 
+assert.ok(nock.isActive(), "HTTP mocking must be enabled");
 nock.disableNetConnect();
 let home: string;
 const original = process.env.HOME;
@@ -238,4 +239,35 @@ test("ambiguous submissions reserve capacity and redact failures", async () => {
   assert.equal(JSON.parse(await readFile(file, "utf8"))[0].status, "pending");
   await writeFile(file, "broken");
   await assert.rejects(cancelOwned("binance", "42", true), /Invalid journal/);
+});
+test("an in-flight reservation blocks concurrent submissions and a bad cancel acknowledgement keeps ownership", async () => {
+  setup("binance");
+  quote();
+  quote();
+  let unblock: () => void = () => {};
+  const wait = new Promise<void>((resolve) => {
+    unblock = resolve;
+  });
+  let entered: () => void = () => {};
+  const ready = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  nock(host)
+    .post(/order/)
+    .reply(200, async () => {
+      entered();
+      await wait;
+      return replies.binance;
+    });
+  const first = reentryPlan({ ...config, live: true });
+  try {
+    await Promise.race([ready, first]);
+    await assert.rejects(reentryPlan({ ...config, live: true }), /locked/);
+  } finally {
+    unblock();
+  }
+  assert.equal((await first).receipt?.id, "42");
+  nock(host).delete(/order/).reply(200, { orderId: 43, status: "CANCELED" });
+  await assert.rejects(cancelOwned("binance", "42", true), /unconfirmed/);
+  assert.equal((await cancelOwned("binance", "42")).action, "would-cancel");
 });
